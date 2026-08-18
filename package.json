@@ -1,0 +1,14 @@
+{
+  "name": "fluentai-english-coach",
+  "version": "1.0.0",
+  "description": "AI-powered English learning website - grammar, vocabulary, quiz, speaking/debate, reading, writing",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "dotenv": "^16.4.5",
+    "cors": "^2.8.5"
+  }
+}

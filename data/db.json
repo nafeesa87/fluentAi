@@ -1,0 +1,44 @@
+{
+  "users": [
+    {
+      "id": "u_cfbd7e9ad145f775",
+      "name": "nafeesa",
+      "email": "naf.dhk2003@gmail.com",
+      "passwordSalt": "67d80111360a4ab8b194aea0ab853e92",
+      "passwordHash": "35737786116d29bcc81a1dac871e8d7795539d2c0c322bb9954c75f8f267c2935f8b071f8225ae747c1f572e425d249775eabc65860bda1817c5904c0741ec29",
+      "createdAt": "2026-08-14T22:12:51.080Z"
+    }
+  ],
+  "progress": [
+    {
+      "id": "p_c9d4e45426ef922b",
+      "userId": "u_cfbd7e9ad145f775",
+      "type": "quiz",
+      "score": 20,
+      "meta": {
+        "topic": "Tenses"
+      },
+      "createdAt": "2026-08-14T22:17:37.238Z"
+    },
+    {
+      "id": "p_fb36639fee04d4cd",
+      "userId": "u_cfbd7e9ad145f775",
+      "type": "essay",
+      "score": 4.5,
+      "meta": {
+        "hasPrompt": false
+      },
+      "createdAt": "2026-08-14T22:21:55.848Z"
+    },
+    {
+      "id": "p_433dcb089e07d4be",
+      "userId": "u_cfbd7e9ad145f775",
+      "type": "quiz",
+      "score": 0,
+      "meta": {
+        "topic": "Tenses"
+      },
+      "createdAt": "2026-08-17T21:59:37.940Z"
+    }
+  ]
+}

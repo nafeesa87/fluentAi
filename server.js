@@ -1,0 +1,323 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// CORE: FluentAI ka asli AI automation ab n8n workflow ke andar hai.
+// Ye webhook URL n8n workflow (n8n/fluentai-core-workflow.json) import
+// karne ke baad milta hai. Wahi variety/randomization logic handle
+// karta hai taake har generation different aaye.
+const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_URL;
+
+// Fallback: agar n8n abhi setup nahi hua to seedha Groq call ho jaye
+// (development ke liye), lekin production me n8n use karna hai.
+const API_KEY = process.env.GROQ_API_KEY;
+const MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+/* =========================================================================
+   AUTHENTICATION + PROGRESS TRACKING
+   Koi naya npm package use nahi kiya — Node ke built-in "crypto" module se
+   password hash hota hai, aur session ek simple random token (cookie) hai.
+   Data ek local JSON file (data/db.json) me store hota hai — chhoti FYP
+   scale ke liye ye kaafi hai, baad me kabhi asli database pe move kiya ja
+   sakta hai.
+   ========================================================================= */
+
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_PATH = path.join(DATA_DIR, 'db.json');
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(DB_PATH)) fs.writeFileSync(DB_PATH, JSON.stringify({ users: [], progress: [] }, null, 2));
+
+function loadDB() {
+  try { return JSON.parse(fs.readFileSync(DB_PATH, 'utf8')); }
+  catch (e) { return { users: [], progress: [] }; }
+}
+function saveDB(db) {
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+function verifyPassword(password, salt, hash) {
+  const check = crypto.scryptSync(password, salt, 64).toString('hex');
+  return crypto.timingSafeEqual(Buffer.from(check, 'hex'), Buffer.from(hash, 'hex'));
+}
+
+// in-memory sessions (server restart hone pe sab logout ho jayenge — FYP scope ke liye theek hai)
+const sessions = new Map(); // token -> userId
+const SESSION_COOKIE = 'fluentai_session';
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  const out = {};
+  if (!header) return out;
+  header.split(';').forEach(part => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    const key = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    out[key] = val;
+  });
+  return out;
+}
+function setSessionCookie(res, token) {
+  const maxAgeSec = Math.floor(SESSION_MAX_AGE_MS / 1000);
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${maxAgeSec}; SameSite=Lax`);
+}
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
+}
+function getUserIdFromReq(req) {
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+  return sessions.get(token) || null;
+}
+function requireAuth(req, res, next) {
+  const userId = getUserIdFromReq(req);
+  if (!userId) return res.status(401).json({ error: 'Not logged in.' });
+  req.userId = userId;
+  next();
+}
+
+function publicUser(u) {
+  return { id: u.id, name: u.name, email: u.email };
+}
+
+// ---- Signup ----
+app.post('/api/auth/signup', (req, res) => {
+  const { name, email, password } = req.body || {};
+  if (!name || !email || !password) {
+    return res.status(400).json({ error: 'Name, email and password are all required.' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
+  const cleanEmail = String(email).trim().toLowerCase();
+  const db = loadDB();
+  if (db.users.find(u => u.email === cleanEmail)) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+  const { salt, hash } = hashPassword(password);
+  const user = {
+    id: 'u_' + crypto.randomBytes(8).toString('hex'),
+    name: String(name).trim().slice(0, 60),
+    email: cleanEmail,
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: new Date().toISOString()
+  };
+  db.users.push(user);
+  saveDB(db);
+
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, user.id);
+  setSessionCookie(res, token);
+  res.json({ user: publicUser(user) });
+});
+
+// ---- Login ----
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
+  const cleanEmail = String(email).trim().toLowerCase();
+  const db = loadDB();
+  const user = db.users.find(u => u.email === cleanEmail);
+  if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+    return res.status(401).json({ error: 'Incorrect email or password.' });
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, user.id);
+  setSessionCookie(res, token);
+  res.json({ user: publicUser(user) });
+});
+
+// ---- Logout ----
+app.post('/api/auth/logout', (req, res) => {
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (token) sessions.delete(token);
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+// ---- Current user ----
+app.get('/api/auth/me', (req, res) => {
+  const userId = getUserIdFromReq(req);
+  if (!userId) return res.json({ user: null });
+  const db = loadDB();
+  const user = db.users.find(u => u.id === userId);
+  if (!user) return res.json({ user: null });
+  res.json({ user: publicUser(user) });
+});
+
+// ---- Progress: save an entry ----
+app.post('/api/progress', requireAuth, (req, res) => {
+  const { type, score, meta } = req.body || {};
+  const allowedTypes = ['essay', 'quiz', 'reading_speed', 'reading_comprehension', 'confidence'];
+  if (!allowedTypes.includes(type) || typeof score !== 'number' || isNaN(score)) {
+    return res.status(400).json({ error: 'Invalid progress entry.' });
+  }
+  const db = loadDB();
+  db.progress.push({
+    id: 'p_' + crypto.randomBytes(8).toString('hex'),
+    userId: req.userId,
+    type,
+    score,
+    meta: meta && typeof meta === 'object' ? meta : {},
+    createdAt: new Date().toISOString()
+  });
+  saveDB(db);
+  res.json({ ok: true });
+});
+
+// ---- Progress: get this user's history ----
+app.get('/api/progress', requireAuth, (req, res) => {
+  const db = loadDB();
+  const entries = db.progress.filter(p => p.userId === req.userId).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  res.json({ entries });
+});
+
+// Simple per-IP rate limiter (no extra package needed) — abuse/spam rokta hai
+// aur Groq quota ko ek user se khatam hone se bachata hai.
+const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
+const RATE_LIMIT_MAX = 20; // max 20 requests per IP per minute
+const rateLimitMap = new Map();
+
+function rateLimiter(req, res, next) {
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const entry = rateLimitMap.get(ip) || { count: 0, windowStart: now };
+
+  if (now - entry.windowStart > RATE_LIMIT_WINDOW_MS) {
+    entry.count = 0;
+    entry.windowStart = now;
+  }
+  entry.count += 1;
+  rateLimitMap.set(ip, entry);
+
+  if (entry.count > RATE_LIMIT_MAX) {
+    return res.status(429).json({ error: 'Too many requests. Please wait a bit and try again.' });
+  }
+  next();
+}
+
+// purana entries clean karte rehte hain taake memory na bhare
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, entry] of rateLimitMap.entries()) {
+    if (now - entry.windowStart > RATE_LIMIT_WINDOW_MS * 2) rateLimitMap.delete(ip);
+  }
+}, 5 * 60 * 1000);
+
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    mode: N8N_WEBHOOK_URL ? 'n8n (core)' : 'direct-groq (fallback)',
+    hasN8nWebhook: Boolean(N8N_WEBHOOK_URL),
+    hasApiKey: Boolean(API_KEY),
+    model: MODEL
+  });
+});
+
+// Frontend isi endpoint ko call karta hai. Ye n8n workflow ko forward
+// karta hai (jahan asli AI automation + variety engine chalta hai).
+// n8n na ho to direct Groq call pe fallback ho jata hai.
+app.post('/api/chat', requireAuth, rateLimiter, async (req, res) => {
+  const { prompt, system, maxTokens, avoid, nonce } = req.body || {};
+  if (!prompt) {
+    return res.status(400).json({ error: 'Missing "prompt" in request body.' });
+  }
+
+  // Input validation — bohot lamba text bhejne se AI cost/abuse rokta hai
+  if (prompt.length > 6000) {
+    return res.status(400).json({ error: 'Prompt is too long (max 6000 characters).' });
+  }
+  if (system && system.length > 2000) {
+    return res.status(400).json({ error: 'System instruction is too long.' });
+  }
+  const safeMaxTokens = Math.min(Number(maxTokens) || 1000, 1500); // cap kar diya taake koi bohot bara response force na kare
+
+  if (N8N_WEBHOOK_URL) {
+    try {
+      const n8nRes = await fetch(N8N_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, system, maxTokens: safeMaxTokens, avoid, nonce })
+      });
+      const data = await n8nRes.json();
+      if (!n8nRes.ok) {
+        return res.status(n8nRes.status).json({ error: data?.error || 'n8n workflow error' });
+      }
+      if (data?.error) {
+        return res.status(502).json({ error: data.error });
+      }
+      return res.json({ text: data?.text || '' });
+    } catch (err) {
+      console.error('n8n webhook call failed:', err.message);
+      if (!API_KEY) {
+        return res.status(502).json({ error: 'Could not reach n8n workflow, and no fallback GROQ_API_KEY is set.' });
+      }
+      // fall through to direct Groq fallback below
+    }
+  }
+
+  if (!API_KEY) {
+    return res.status(500).json({
+      error: 'Neither N8N_WEBHOOK_URL nor GROQ_API_KEY is set. Add one to your .env file and restart the server.'
+    });
+  }
+
+  try {
+    const messages = [];
+    if (system) messages.push({ role: 'system', content: system });
+    messages.push({ role: 'user', content: prompt });
+
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${API_KEY}`
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        max_tokens: safeMaxTokens,
+        temperature: 0.9,
+        frequency_penalty: 0.5,
+        presence_penalty: 0.5,
+        messages
+      })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      return res.status(response.status).json({ error: data?.error?.message || 'Groq API error' });
+    }
+
+    const text = data?.choices?.[0]?.message?.content || '';
+    res.json({ text });
+  } catch (err) {
+    console.error('API error:', err);
+    res.status(500).json({ error: 'Server error calling Groq API.' });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`FluentAI server running at http://localhost:${PORT}`);
+  console.log(`Mode: ${N8N_WEBHOOK_URL ? 'n8n workflow (core)' : 'direct Groq fallback'}`);
+});

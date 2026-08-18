@@ -1,0 +1,89 @@
+{
+  "name": "FluentAI - Core AI Engine",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "fluentai-chat",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "1a1a1a1a-0001-4a4a-8a8a-000000000001",
+      "name": "Webhook - Receive Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-260, 280],
+      "webhookId": "fluentai-chat"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst userPrompt = body.prompt || '';\nconst system = body.system || '';\nconst maxTokens = body.maxTokens || 1000;\nconst avoid = Array.isArray(body.avoid) ? body.avoid : [];\nconst seed = Math.floor(Math.random() * 1000000000);\nconst rand = (min, max) => Math.random() * (max - min) + min;\nconst isOpenGeneration = /Give one IELTS Writing Task 2|Pick one engaging IELTS-style debate topic|interesting, moderately advanced English vocabulary word|Write a .* English reading passage/i.test(userPrompt);\nconst essayThemes = ['technology and social media', 'environment and climate change', 'education system','work, career and unemployment', 'crime and punishment', 'globalization','government policy and public spending', 'health and lifestyle', 'urban development and housing','tradition vs modernity', 'media and advertising', 'money, wealth and economy','transportation', 'tourism', 'family and society', 'art and culture'];\nconst debateThemes = ['social media', 'remote work', 'climate change', 'artificial intelligence','university education', 'public transport', 'fast fashion', 'reading habits','city vs village life', 'fast food', 'space exploration', 'online learning'];\nlet finalPrompt = userPrompt;\nif (isOpenGeneration) {\n  const pool = /debate topic/i.test(userPrompt) ? debateThemes : essayThemes;\n  const theme = pool[seed % pool.length];\n  finalPrompt += `\\n\\nLoosely base this on the theme of \"${theme}\", phrased naturally as an IELTS-style question. (internal session id: ${seed}, do not mention this id in your answer).`;\n}\nif (avoid.length) {\n  const recent = avoid.slice(-6).filter(Boolean).map(a => a.toString().slice(0, 160));\n  if (recent.length) {\n    finalPrompt += `\\n\\nIMPORTANT: Do NOT repeat, rephrase, or closely resemble any of these already-used outputs:\\n- ${recent.join('\\n- ')}\\nGive something clearly different this time.`;\n  }\n}\nconst finalSystem = (system || '') + ' You must always produce fresh, varied output. Never repeat a previous answer verbatim or near-verbatim, even across separate requests.';\nconst messages = [];\nif (finalSystem.trim()) messages.push({ role: 'system', content: finalSystem.trim() });\nmessages.push({ role: 'user', content: finalPrompt });\nconst temperature = isOpenGeneration ? rand(0.9, 1.15) : rand(0.6, 0.85);\nreturn [{\n  json: {\n    model: 'llama-3.3-70b-versatile',\n    messages,\n    max_tokens: maxTokens,\n    temperature: Number(temperature.toFixed(2)),\n    frequency_penalty: 0.5,\n    presence_penalty: 0.5,\n    seed\n  }\n}];\n"
+      },
+      "id": "1a1a1a1a-0002-4a4a-8a8a-000000000002",
+      "name": "Build Varied Prompt (Core Logic)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-40, 280]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "1a1a1a1a-0003-4a4a-8a8a-000000000003",
+      "name": "Call Groq API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [180, 280],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Groq API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst text = resp && resp.choices && resp.choices[0] && resp.choices[0].message\n  ? resp.choices[0].message.content\n  : '';\n\nif (!text) {\n  return [{ json: { error: (resp && resp.error && resp.error.message) || 'Empty response from Groq API' } }];\n}\n\nreturn [{ json: { text } }];\n"
+      },
+      "id": "1a1a1a1a-0004-4a4a-8a8a-000000000004",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 280]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "1a1a1a1a-0005-4a4a-8a8a-000000000005",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [620, 280]
+    }
+  ],
+  "connections": {
+    "Webhook - Receive Request": { "main": [[{ "node": "Build Varied Prompt (Core Logic)", "type": "main", "index": 0 }]] },
+    "Build Varied Prompt (Core Logic)": { "main": [[{ "node": "Call Groq API", "type": "main", "index": 0 }]] },
+    "Call Groq API": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
+    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
