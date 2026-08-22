@@ -4,6 +4,8 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const swaggerJsdoc = require('swagger-jsdoc');
+const swaggerUi = require('swagger-ui-express');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -17,12 +19,37 @@ const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_URL;
 // Fallback: agar n8n abhi setup nahi hua to seedha Groq call ho jaye
 // (development ke liye), lekin production me n8n use karna hai.
 const API_KEY = process.env.GROQ_API_KEY;
-const MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+const MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 app.set('trust proxygit add .', 1);
 app.use(cors());
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+/* =========================================================================
+   SWAGGER API DOCS
+   Interactive docs + a "try it out" tester at /api/docs. Purely a dev/
+   documentation tool — the app's own frontend doesn't use this, it's for
+   testing endpoints directly and for sharing clean API docs (viva, teammates).
+   ========================================================================= */
+const swaggerSpec = swaggerJsdoc({
+  definition: {
+    openapi: '3.0.0',
+    info: {
+      title: 'FluentAI API',
+      version: '1.0.0',
+      description: 'AI English-coaching platform — auth, AI chat (via n8n/Groq), and progress tracking.',
+    },
+    servers: [{ url: '/' }],
+    components: {
+      securitySchemes: {
+        cookieAuth: { type: 'apiKey', in: 'cookie', name: 'fluentai_session' },
+      },
+    },
+  },
+  apis: [__filename],
+});
+app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 /* =========================================================================
    AUTHENTICATION + PROGRESS TRACKING
@@ -127,7 +154,8 @@ app.post('/api/auth/signup', (req, res) => {
   saveDB(db);
 
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, user.id);
+  sessions.set(token, { userId: user.id, createdAt: Date.now() });
+  saveSessions();
   setSessionCookie(res, token);
   res.json({ user: publicUser(user) });
 });
@@ -143,7 +171,8 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(401).json({ error: 'Incorrect email or password.' });
   }
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, user.id);
+  sessions.set(token, { userId: user.id, createdAt: Date.now() });
+  saveSessions();
   setSessionCookie(res, token);
   res.json({ user: publicUser(user) });
 });
@@ -173,7 +202,7 @@ app.post('/api/progress', requireAuth, (req, res) => {
   const allowedTypes = ['essay', 'quiz', 'reading_speed', 'reading_comprehension', 'confidence'];
   if (!allowedTypes.includes(type) || typeof score !== 'number' || isNaN(score)) {
     return res.status(400).json({ error: 'Invalid progress entry.' });
-  }
+  }s
   const db = loadDB();
   db.progress.push({
     id: 'p_' + crypto.randomBytes(8).toString('hex'),
