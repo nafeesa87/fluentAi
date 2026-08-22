@@ -18,7 +18,8 @@ const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_URL;
 // (development ke liye), lekin production me n8n use karna hai.
 const API_KEY = process.env.GROQ_API_KEY;
 const MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
-
+app.set('trust proxygit add .', 1);
+app.use(cors());
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -75,7 +76,9 @@ function parseCookies(req) {
 }
 function setSessionCookie(res, token) {
   const maxAgeSec = Math.floor(SESSION_MAX_AGE_MS / 1000);
-  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${maxAgeSec}; SameSite=Lax`);
+  const isProd = process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT;
+  const secureFlag = isProd ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${maxAgeSec}; SameSite=Lax${secureFlag}`);
 }
 function clearSessionCookie(res) {
   res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
