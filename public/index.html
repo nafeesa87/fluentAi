@@ -974,7 +974,7 @@
                 <div class="spinner"></div> AI is thinking...
               </div>
               <div class="row mt">
-                <button class="btn danger" id="micBtn" disabled>🎤 Hold to speak</button>
+                <button class="btn danger" id="micBtn" disabled>🎤 Click to speak</button>
                 <span id="micStatus" style="font-size:13px; color:var(--ink-soft);"></span>
               </div>
               <div id="liveTranscript"
@@ -1079,6 +1079,7 @@
           currentUser = data.user;
           document.getElementById('sidebarUserName').textContent = currentUser.name;
           hideAuthGate();
+          loadWordOfDay(false); // login confirm hone ke baad hi word-of-day fetch karo, warna 401 aata hai
         } else {
           showAuthGate();
         }
@@ -1108,6 +1109,7 @@
         currentUser = data.user;
         document.getElementById('sidebarUserName').textContent = currentUser.name;
         hideAuthGate();
+        loadWordOfDay(false);
       } catch (e) { err.textContent = 'Server error, please try again.'; }
     });
 
@@ -1125,6 +1127,7 @@
         currentUser = data.user;
         document.getElementById('sidebarUserName').textContent = currentUser.name;
         hideAuthGate();
+        loadWordOfDay(false);
       } catch (e) { err.textContent = 'Server error, please try again.'; }
     });
 
@@ -1284,7 +1287,8 @@
         '<p style="margin-top:8px;"><strong>Synonyms:</strong> ' + (val.synonyms || []).join(', ') + '</p>';
     }
     document.getElementById('wodRefresh').addEventListener('click', () => loadWordOfDay(true));
-    loadWordOfDay(false);
+    // Pehla load ab checkAuth()/login/signup se hota hai (login se pehle call
+    // karne se 401 error aata tha) — yahan se koi unconditional call nahi karni.
 
     /* ============ GRAMMAR ============ */
     document.getElementById('grammarTopic').addEventListener('change', (e) => {
@@ -1582,10 +1586,15 @@
     const micBtn = document.getElementById('micBtn');
     let finalTranscript = '';
 
-    micBtn.addEventListener('mousedown', startRec);
-    micBtn.addEventListener('touchstart', startRec);
-    micBtn.addEventListener('mouseup', stopRec);
-    micBtn.addEventListener('touchend', stopRec);
+    // Click-to-toggle: pehla click "start speaking", dusra click "done speaking"
+    // — hold-to-speak ki jagah, deployed/mobile pe zyada reliable hai.
+    micBtn.addEventListener('click', () => {
+      if (recognizing) {
+        stopRec();
+      } else {
+        startRec();
+      }
+    });
 
     function startRec() {
       if (recognizing) return;
@@ -1594,6 +1603,7 @@
       finalTranscript = '';
       document.getElementById('liveTranscript').textContent = '';
       document.getElementById('micStatus').innerHTML = '<span class="mic-indicator"></span> Listening...';
+      micBtn.textContent = '⏹ Click when done';
 
       // reset + start confidence signal sampling for this turn
       volumeSamples = []; motionSamples = []; lastFrame = null;
@@ -1618,6 +1628,7 @@
       if (!recognizing || !recognition) return;
       recognition.stop();
       recognizing = false;
+      micBtn.textContent = '🎤 Click to speak';
       if (analysisInterval) clearInterval(analysisInterval);
       document.getElementById('micStatus').textContent = '';
       const userText = finalTranscript.trim();

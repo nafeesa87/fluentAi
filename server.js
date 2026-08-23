@@ -20,17 +20,14 @@ const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_URL;
 // (development ke liye), lekin production me n8n use karna hai.
 const API_KEY = process.env.GROQ_API_KEY;
 const MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-app.set('trust proxygit add .', 1);
-app.use(cors());
+
+app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 /* =========================================================================
    SWAGGER API DOCS
-   Interactive docs + a "try it out" tester at /api/docs. Purely a dev/
-   documentation tool — the app's own frontend doesn't use this, it's for
-   testing endpoints directly and for sharing clean API docs (viva, teammates).
    ========================================================================= */
 const swaggerSpec = swaggerJsdoc({
   definition: {
@@ -53,11 +50,6 @@ app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 /* =========================================================================
    AUTHENTICATION + PROGRESS TRACKING
-   Koi naya npm package use nahi kiya — Node ke built-in "crypto" module se
-   password hash hota hai, aur session ek simple random token (cookie) hai.
-   Data ek local JSON file (data/db.json) me store hota hai — chhoti FYP
-   scale ke liye ye kaafi hai, baad me kabhi asli database pe move kiya ja
-   sakta hai.
    ========================================================================= */
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -83,8 +75,7 @@ function verifyPassword(password, salt, hash) {
   return crypto.timingSafeEqual(Buffer.from(check, 'hex'), Buffer.from(hash, 'hex'));
 }
 
-// in-memory sessions (server restart hone pe sab logout ho jayenge — FYP scope ke liye theek hai)
-const sessions = new Map(); // token -> userId
+const sessions = new Map(); // token -> { userId, createdAt }
 const SESSION_COOKIE = 'fluentai_session';
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
@@ -114,7 +105,9 @@ function getUserIdFromReq(req) {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
   if (!token) return null;
-  return sessions.get(token) || null;
+  const entry = sessions.get(token);
+  if (!entry) return null;
+  return entry.userId;
 }
 function requireAuth(req, res, next) {
   const userId = getUserIdFromReq(req);
@@ -127,7 +120,28 @@ function publicUser(u) {
   return { id: u.id, name: u.name, email: u.email };
 }
 
-// ---- Signup ----
+/**
+ * @swagger
+ * /api/auth/signup:
+ *   post:
+ *     summary: Create a new account and start a session
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [name, email, password]
+ *             properties:
+ *               name: { type: string, example: "Nafeesa Khan" }
+ *               email: { type: string, example: "nafeesa@example.com" }
+ *               password: { type: string, example: "password123" }
+ *     responses:
+ *       200: { description: Account created, session cookie set }
+ *       400: { description: Missing/invalid fields }
+ *       409: { description: Email already registered }
+ */
 app.post('/api/auth/signup', (req, res) => {
   const { name, email, password } = req.body || {};
   if (!name || !email || !password) {
@@ -155,12 +169,30 @@ app.post('/api/auth/signup', (req, res) => {
 
   const token = crypto.randomBytes(24).toString('hex');
   sessions.set(token, { userId: user.id, createdAt: Date.now() });
-  saveSessions();
   setSessionCookie(res, token);
   res.json({ user: publicUser(user) });
 });
 
-// ---- Login ----
+/**
+ * @swagger
+ * /api/auth/login:
+ *   post:
+ *     summary: Log in with email + password
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [email, password]
+ *             properties:
+ *               email: { type: string, example: "nafeesa@example.com" }
+ *               password: { type: string, example: "password123" }
+ *     responses:
+ *       200: { description: Logged in, session cookie set }
+ *       401: { description: Incorrect email or password }
+ */
 app.post('/api/auth/login', (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
@@ -172,12 +204,19 @@ app.post('/api/auth/login', (req, res) => {
   }
   const token = crypto.randomBytes(24).toString('hex');
   sessions.set(token, { userId: user.id, createdAt: Date.now() });
-  saveSessions();
   setSessionCookie(res, token);
   res.json({ user: publicUser(user) });
 });
 
-// ---- Logout ----
+/**
+ * @swagger
+ * /api/auth/logout:
+ *   post:
+ *     summary: End the current session
+ *     tags: [Auth]
+ *     responses:
+ *       200: { description: Logged out }
+ */
 app.post('/api/auth/logout', (req, res) => {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
@@ -186,7 +225,16 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---- Current user ----
+/**
+ * @swagger
+ * /api/auth/me:
+ *   get:
+ *     summary: Get the currently logged-in user (if any)
+ *     tags: [Auth]
+ *     security: [{ cookieAuth: [] }]
+ *     responses:
+ *       200: { description: "Returns the current user, or null if not logged in" }
+ */
 app.get('/api/auth/me', (req, res) => {
   const userId = getUserIdFromReq(req);
   if (!userId) return res.json({ user: null });
@@ -196,13 +244,34 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
-// ---- Progress: save an entry ----
+/**
+ * @swagger
+ * /api/progress:
+ *   post:
+ *     summary: Save a practice result
+ *     tags: [Progress]
+ *     security: [{ cookieAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [type, score]
+ *             properties:
+ *               type: { type: string, enum: [essay, quiz, reading_speed, reading_comprehension, confidence] }
+ *               score: { type: number, example: 82 }
+ *               meta: { type: object, example: { topic: "Tenses" } }
+ *     responses:
+ *       200: { description: Entry saved }
+ *       401: { description: Not logged in }
+ */
 app.post('/api/progress', requireAuth, (req, res) => {
   const { type, score, meta } = req.body || {};
   const allowedTypes = ['essay', 'quiz', 'reading_speed', 'reading_comprehension', 'confidence'];
   if (!allowedTypes.includes(type) || typeof score !== 'number' || isNaN(score)) {
     return res.status(400).json({ error: 'Invalid progress entry.' });
-  }s
+  }
   const db = loadDB();
   db.progress.push({
     id: 'p_' + crypto.randomBytes(8).toString('hex'),
@@ -216,17 +285,25 @@ app.post('/api/progress', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-// ---- Progress: get this user's history ----
+/**
+ * @swagger
+ * /api/progress:
+ *   get:
+ *     summary: Get the logged-in user's practice history
+ *     tags: [Progress]
+ *     security: [{ cookieAuth: [] }]
+ *     responses:
+ *       200: { description: "Returns the list of progress entries" }
+ *       401: { description: Not logged in }
+ */
 app.get('/api/progress', requireAuth, (req, res) => {
   const db = loadDB();
   const entries = db.progress.filter(p => p.userId === req.userId).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   res.json({ entries });
 });
 
-// Simple per-IP rate limiter (no extra package needed) — abuse/spam rokta hai
-// aur Groq quota ko ek user se khatam hone se bachata hai.
-const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
-const RATE_LIMIT_MAX = 20; // max 20 requests per IP per minute
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX = 20;
 const rateLimitMap = new Map();
 
 function rateLimiter(req, res, next) {
@@ -247,7 +324,6 @@ function rateLimiter(req, res, next) {
   next();
 }
 
-// purana entries clean karte rehte hain taake memory na bhare
 setInterval(() => {
   const now = Date.now();
   for (const [ip, entry] of rateLimitMap.entries()) {
@@ -255,7 +331,15 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000);
 
-// Health check
+/**
+ * @swagger
+ * /api/health:
+ *   get:
+ *     summary: Health check — shows whether n8n or direct-Groq mode is active
+ *     tags: [Health]
+ *     responses:
+ *       200: { description: Server status }
+ */
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
@@ -266,23 +350,43 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Frontend isi endpoint ko call karta hai. Ye n8n workflow ko forward
-// karta hai (jahan asli AI automation + variety engine chalta hai).
-// n8n na ho to direct Groq call pe fallback ho jata hai.
+/**
+ * @swagger
+ * /api/chat:
+ *   post:
+ *     summary: Send a prompt to the AI (via n8n workflow, or direct Groq fallback)
+ *     tags: [Chat]
+ *     security: [{ cookieAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [prompt]
+ *             properties:
+ *               prompt: { type: string, example: "Explain the present perfect tense." }
+ *               system: { type: string, example: "You are a helpful English tutor." }
+ *               maxTokens: { type: integer, example: 800 }
+ *               avoid: { type: array, items: { type: string } }
+ *     responses:
+ *       200: { description: "Returns the AI's text response" }
+ *       401: { description: Not logged in }
+ *       429: { description: Rate limit exceeded }
+ */
 app.post('/api/chat', requireAuth, rateLimiter, async (req, res) => {
   const { prompt, system, maxTokens, avoid, nonce } = req.body || {};
   if (!prompt) {
     return res.status(400).json({ error: 'Missing "prompt" in request body.' });
   }
 
-  // Input validation — bohot lamba text bhejne se AI cost/abuse rokta hai
   if (prompt.length > 6000) {
     return res.status(400).json({ error: 'Prompt is too long (max 6000 characters).' });
   }
   if (system && system.length > 2000) {
     return res.status(400).json({ error: 'System instruction is too long.' });
   }
-  const safeMaxTokens = Math.min(Number(maxTokens) || 1000, 1500); // cap kar diya taake koi bohot bara response force na kare
+  const safeMaxTokens = Math.min(Number(maxTokens) || 1000, 1500);
 
   if (N8N_WEBHOOK_URL) {
     try {
@@ -304,7 +408,6 @@ app.post('/api/chat', requireAuth, rateLimiter, async (req, res) => {
       if (!API_KEY) {
         return res.status(502).json({ error: 'Could not reach n8n workflow, and no fallback GROQ_API_KEY is set.' });
       }
-      // fall through to direct Groq fallback below
     }
   }
 
